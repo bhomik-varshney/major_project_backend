@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Depends
+import asyncio
+import json
+from fastapi import APIRouter, Depends, Request, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -11,6 +14,34 @@ from app.services.matching import run_response
 from app.services.skill_gaps import gap_run_response
 
 router = APIRouter(tags=["Dashboard"])
+
+
+@router.get('/dashboard/observatory')
+def observatory(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from app.services.observatory import snapshot
+    return snapshot(db, user.id)
+
+
+@router.get('/dashboard/events')
+async def dashboard_events(request: Request, follow: bool = Query(True), user: User = Depends(current_user)):
+    from app.services.observatory import snapshot
+    factory, user_id = request.app.state.session_factory, user.id
+    async def stream():
+        previous = None
+        end = asyncio.get_running_loop().time() + 25
+        while not await request.is_disconnected():
+            # A short-lived session avoids holding a DB transaction during a stream.
+            def read():
+                with factory() as connection: return snapshot(connection, user_id)
+            data = await asyncio.to_thread(read)
+            encoded = json.dumps(data, sort_keys=True)
+            if encoded != previous:
+                yield 'event: STATE_SNAPSHOT\ndata: ' + json.dumps({'type': 'STATE_SNAPSHOT', 'snapshot': data}) + '\n\n'
+                previous = encoded
+            else: yield ': keepalive\n\n'
+            if not follow or asyncio.get_running_loop().time() >= end: break
+            await asyncio.sleep(2)
+    return StreamingResponse(stream(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no', 'Cache-Control': 'no-store'})
 
 
 @router.get("/dashboard/summary", response_model=SummaryResponse)
