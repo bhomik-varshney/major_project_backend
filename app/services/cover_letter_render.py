@@ -118,7 +118,7 @@ def pdf_quality(path,content,signature,log=''):
                 x0,y0,x1,y1=images[0]
                 if x0<25 or x1>width-25 or y0<45 or y1>height-150 or y1-y0>42:issues.append('signature_out_of_bounds')
                 if any(min(x1,b[2])-max(x0,b[0])>1 and min(y1,b[3])-max(y0,b[1])>1 for b in boxes):issues.append('signature_overlaps_text')
-            page.render(scale=1.5).to_pil().save(path.parent/'preview.png')
+            page.render(scale=2).to_pil().save(path.parent/'preview.png')
             tp.close();page.close()
         if re.search(r'Overfull \\[hv]box|Missing character:',log):issues.append('layout_or_missing_glyph')
         return {'valid':not issues,'issues':list(dict.fromkeys(issues)),'page_count':len(reader.pages),'selectable_text':len(text)>300,

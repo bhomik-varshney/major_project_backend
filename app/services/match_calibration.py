@@ -54,6 +54,8 @@ def calibrate_match(row):
     compatible=compatible and row.calculation.get('critical_penalty_max')==config.get('critical_penalty') and row.calculation.get('unknown_ceiling_base')==config.get('unknown_ceiling_base')
     for key,weight in weights.items():
         part=row.components.get('lexical_similarity' if key=='semantic' else key)
-        compatible=compatible and part is not None and abs(part.configured_weight-weight)<1e-9
+        expected=weight*config.get('lexical_fallback_share',1) if key=='semantic' else weight
+        compatible=compatible and part is not None and abs(part.configured_weight-expected)<1e-9
+    compatible=compatible and row.calculation.get('weights_version')==config.get('weights_version',row.calculation.get('weights_version'))
     if not compatible:return None,{'status':'out_of_scope','caveat':'The calibration fixture does not cover this semantic model or scoring configuration. Raw hybrid score is shown.'}
     return calibrate(row.hybrid_score)

@@ -18,7 +18,7 @@ from app.providers.groq import GroqKeyManager
 from app.services.match_normalization import normalize_candidate,normalize_job,deduplicate
 from app.services.match_baseline import TfidfBaseline
 from app.services.match_retrieval import BM25Strategy,SkillStrategy,WordVectorStrategy,retrieve
-from app.services.match_scoring import score_job,validate_ranking
+from app.services.match_scoring import score_job,validate_ranking,LEXICAL_FALLBACK_SHARE,WEIGHTS_VERSION
 from app.services.match_calibration import ARTIFACT,fit_isotonic,calibrate,artifact
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -76,10 +76,16 @@ def pair_scores(pairs,settings):
         materialized.append((candidate,normalize_job(Job.model_validate(raw)),pair['relevant']))
     # Use corpus-sized IDF rather than fitting two-document cosines: production
     # similarity depends on the background corpus as well as the pair's words.
-    model=TfidfBaseline([normalize_job(j)['text'] for j in snapshot.jobs]+[j['text'] for _,j,_ in materialized])
+    corpus=[normalize_job(j)['text'] for j in snapshot.jobs]
+    model=TfidfBaseline(corpus+[j['text'] for _,j,_ in materialized])
+    references={}
     for candidate,job,label in materialized:
         lex=model.compare(candidate['text'],[job['text']])[0]
-        result=score_job(candidate,job,lex,0,lex,None,settings,snapshot.reference_date)
+        # Mirror production relative text scaling: best similarity across the corpus.
+        key=candidate['text']
+        if key not in references:references[key]=max(model.compare(key,corpus)+[lex])
+        best=max(references[key],lex)
+        result=score_job(candidate,job,lex,0,lex,None,settings,snapshot.reference_date,text_reference={'lexical':best,'project':best,'interests':best})
         out.append((result.hybrid_score,label))
     return out
 
@@ -100,8 +106,9 @@ def compare_authored_pairs(pairs,settings):
         for i,job in enumerate(jobs):
             # Pair-level candidate preference changes belong to that candidate snapshot.
             confirmed=candidate
-            hybrid.append(score_job(confirmed,job,tfidf[i],0,tfidf[i],None,settings,snapshot.reference_date).hybrid_score)
-            hybrid_bm25.append(score_job(confirmed,job,tfidf[i],0,tfidf[i],None,settings,snapshot.reference_date,lexical_score=bm25[i],lexical_name='bm25').hybrid_score)
+            ref={'lexical':max(tfidf),'project':max(tfidf),'interests':max(tfidf)}
+            hybrid.append(score_job(confirmed,job,tfidf[i],0,tfidf[i],None,settings,snapshot.reference_date,text_reference=ref).hybrid_score)
+            hybrid_bm25.append(score_job(confirmed,job,tfidf[i],0,tfidf[i],None,settings,snapshot.reference_date,lexical_score=bm25[i],lexical_name='bm25',text_reference={**ref,'lexical':max(bm25)}).hybrid_score)
         relevant={i for i,p in enumerate(group) if p['relevant']};methods={}
         for name,values in [('tfidf',tfidf),('bm25',bm25),('skill_overlap',skills),('hybrid',hybrid),('hybrid_bm25',hybrid_bm25)]:
             order=sorted(range(len(jobs)),key=lambda i:(-values[i],jobs[i]['original']['id']))
@@ -119,8 +126,10 @@ def evaluate(output,fit=False):
         selected,methods,retrieval=retrieve(candidate,jobs,tfidf,pool_size=settings.matching_retrieval_pool_size)
         # Exhaustive reranking is the recall oracle; production only reranks selected.
         rows=[];qproject=baseline.vector(candidate['project_experience_text']);qinterest=baseline.vector(candidate['interests_text'])
+        project=[baseline.similarity(qproject,baseline.vector(job['project_text'])) for job in jobs];interest=[baseline.similarity(qinterest,baseline.vector(job['text'])) for job in jobs]
+        reference={'lexical':max(tfidf,default=0),'project':max(project,default=0),'interests':max(interest,default=0)}
         for i,job in enumerate(jobs):
-            row=score_job(candidate,job,tfidf[i],baseline.similarity(qproject,baseline.vector(job['project_text'])),baseline.similarity(qinterest,baseline.vector(job['text'])),None,settings,snapshot.reference_date)
+            row=score_job(candidate,job,tfidf[i],project[i],interest[i],None,settings,snapshot.reference_date,text_reference=reference)
             rows.append(row)
         relevant={i for i,j in enumerate(jobs) if j['original']['category'] in case['relevant_categories']}
         orders={m.name:sorted(range(len(jobs)),key=lambda i:(-m.scores[i],jobs[i]['original']['id'])) if m.scores is not None else None for m in methods}
@@ -136,7 +145,7 @@ def evaluate(output,fit=False):
         cases.append({'case':case['id'],'corpus':len(jobs),'retrieved':len(selected),'relevant_in_corpus':len(relevant),'methods':{m:metrics(order,relevant) if order is not None else {'status':'unavailable'} for m,order in orders.items()},'recall_of_exhaustive_top_10':len(set(hybrid[:10])&pool)/10,'relevant_retrieval_recall':len(relevant&pool)/len(relevant),'above_threshold':{str(t):sum(r.hybrid_score>=t for r in rows) for t in (20,30,40,50,60,70,80)},'mean_relevant_score':mean(rows[i].hybrid_score for i in relevant),'mean_irrelevant_score':mean(rows[i].hybrid_score for i in range(len(rows)) if i not in relevant),'seconds_exhaustive':round(time.perf_counter()-started,4)})
     pairs=observations();train=[p for p in pairs if p['split']=='train'];test=[p for p in pairs if p['split']=='holdout'];train_values=pair_scores(train,settings);test_values=pair_scores(test,settings)
     if fit:
-        ARTIFACT.write_text(json.dumps({'version':'synthetic-isotonic-v1','training_pairs':len(train),'score_config':{'weights':settings.matching_weights,'critical_penalty':settings.matching_critical_penalty,'unknown_ceiling_base':settings.matching_unknown_ceiling_base,'lexical_strategy':'tfidf','semantic':False},'training_sha256':hashlib.sha256(json.dumps(train,sort_keys=True).encode()).hexdigest(),'bins':fit_isotonic(train_values),'policy':'Fixed-width raw-score bins, Laplace smoothing, weighted monotonic PAVA. Disjoint candidate families held out. Experimental synthetic relevance frequency, not hiring probability.'},indent=2)+'\n');artifact.cache_clear()
+        ARTIFACT.write_text(json.dumps({'version':'synthetic-isotonic-v2','training_pairs':len(train),'score_config':{'weights':settings.matching_weights,'critical_penalty':settings.matching_critical_penalty,'unknown_ceiling_base':settings.matching_unknown_ceiling_base,'lexical_strategy':'tfidf','semantic':False,'lexical_fallback_share':LEXICAL_FALLBACK_SHARE,'weights_version':WEIGHTS_VERSION},'training_sha256':hashlib.sha256(json.dumps(train,sort_keys=True).encode()).hexdigest(),'bins':fit_isotonic(train_values),'policy':'Fixed-width raw-score bins, Laplace smoothing, weighted monotonic PAVA. Disjoint candidate families held out. Experimental synthetic relevance frequency, not hiring probability.'},indent=2)+'\n');artifact.cache_clear()
         (ROOT/'tests/fixtures/matching/calibration-pairs.json').write_text(json.dumps(pairs,indent=2)+'\n')
     probabilities=[calibrate(s)[0] for s,_ in test_values]
     brier=mean((p/100-y)**2 for p,(_,y) in zip(probabilities,test_values)) if all(p is not None for p in probabilities) else None

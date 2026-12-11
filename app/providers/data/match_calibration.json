@@ -1,5 +1,5 @@
 {
-  "version": "synthetic-isotonic-v1",
+  "version": "synthetic-isotonic-v2",
   "training_pairs": 68,
   "score_config": {
     "weights": {
@@ -16,7 +16,9 @@
     "critical_penalty": 15.0,
     "unknown_ceiling_base": 50.0,
     "lexical_strategy": "tfidf",
-    "semantic": false
+    "semantic": false,
+    "lexical_fallback_share": 0.5,
+    "weights_version": "hybrid-v3-weighted-skills-relative-text"
   },
   "training_sha256": "f036fc770c70caa61f49c2e3cbd0123ea49bdacf0de1527b0ee35b238e2c689e",
   "bins": [
@@ -28,24 +30,17 @@
       "positive_labels": 0
     },
     {
-      "lower": 20,
-      "upper": 40,
-      "percentage": 33.3333,
-      "examples": 1,
-      "positive_labels": 0
-    },
-    {
       "lower": 40,
       "upper": 60,
-      "percentage": 33.3333,
-      "examples": 4,
+      "percentage": 25.0,
+      "examples": 6,
       "positive_labels": 1
     },
     {
       "lower": 60,
       "upper": 80,
-      "percentage": 71.4286,
-      "examples": 12,
+      "percentage": 76.9231,
+      "examples": 11,
       "positive_labels": 9
     },
     {

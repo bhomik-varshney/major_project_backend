@@ -4,7 +4,7 @@ import json
 import re
 import unicodedata
 
-from app.services.skill_taxonomy import ALIASES, canonical_skill, normalize_label, normalize_phrases
+from app.services.skill_taxonomy import ALIASES, canonical_skill, implied_skills, normalize_label, normalize_phrases
 from app.schemas.profile import ProfileInput
 from app.services.job_roles import derived_topics
 from app.services.job_locations import parse_location
@@ -49,6 +49,13 @@ def normalize_candidate(facts):
             for source in ('technologies','tools'):
                 for j,skill in enumerate(entry.get(source,[])):
                     mappings.append(dict(original=skill,normalized=canonical_skill(skill),source_path=f'{field}.{i}.{source}.{j}'))
+    # A listed skill can evidence a broader one (LangGraph -> LLMs). These are
+    # labelled 'implied_by', partially credited, and never come from narrative text.
+    direct={m['normalized'] for m in mappings}
+    for mapping in list(mappings):
+        for target in implied_skills(mapping['normalized']):
+            if target not in direct:
+                mappings.append(dict(original=mapping['original'],normalized=target,source_path=mapping['source_path'],implied_by=mapping['normalized']))
     skill_tokens=sorted({m['normalized'] for m in mappings if m['normalized']})
     projects=flatten_text(canonical['projects']+canonical['experience'])
     # Only explicitly confirmed preferences are treated as preferences. Home city
@@ -67,6 +74,12 @@ def normalize_job(job):
     # A preferred skill repeated as required is one requirement, not two credits.
     required_tokens={m['normalized'] for m in required}
     preferred=[m for m in preferred if m['normalized'] not in required_tokens]
+    # Listed tools are optional evidence, scored with preferred skills (never as required).
+    listed=required_tokens|{m['normalized'] for m in preferred}
+    for i,v in enumerate(raw.get('tools_and_technologies',[]) or []):
+        key=canonical_skill(v)
+        if v.strip() and key not in listed:
+            listed.add(key);preferred.append(dict(original=v,normalized=key,source_path=f'tools_and_technologies.{i}'))
     return dict(original=raw,location_details=parse_location(raw.get('location',''),raw.get('country',''),raw.get('work_mode','')),required=required,preferred=preferred,
         text=flatten_text({k:raw.get(k) for k in ('title','category','description','responsibilities','required_skills','preferred_skills','education_requirements','experience_level')}),
         role_text=normalize_label(raw.get('title','')+' '+raw.get('category','').replace('_',' ')),

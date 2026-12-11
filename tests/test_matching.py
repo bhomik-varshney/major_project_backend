@@ -117,13 +117,23 @@ def test_descriptions_do_not_invent_skill_evidence():
 
 
 def test_exact_partial_preferred_and_transferable_skills():
-    row,c,j=ranked({'skills':['Python','Postgres','Docker']},job_at(required_skills=['Python','SQL','TypeScript'],preferred_skills=['Docker','Python']))
-    assert [s['normalized'] for s in row.matched_required]==['python']
-    assert {s['normalized'] for s in row.missing_required}=={'sql','typescript'}
-    assert row.components['required_skills'].score==pytest.approx(100/3)
+    from app.services.match_scoring import skill_weight,REQUIRED_PRIOR,IMPLIED_CREDIT
+    row,c,j=ranked({'skills':['Python','Postgres','Docker']},job_at(required_skills=['Python','SQL','TypeScript'],preferred_skills=['Docker','Python'],tools_and_technologies=[]))
+    # PostgreSQL evidences SQL, but only as labelled, partially credited inference.
+    assert [(s['normalized'],s['match_type']) for s in row.matched_required]==[('python','exact'),('sql','implied')]
+    assert [s['normalized'] for s in row.missing_required]==['typescript']
+    w={k:skill_weight(k) for k in ('python','sql','typescript')}
+    assert w['sql']<w['typescript'] and w['python']<w['typescript']  # rarer skills weigh more
+    total=sum(w.values())
+    assert row.components['required_skills'].score==pytest.approx(100*(w['python']+IMPLIED_CREDIT*w['sql'])/(total+REQUIRED_PRIOR))
     assert row.components['preferred_skills'].score==100 and len(row.matched_preferred)==1
-    assert row.calculation['critical_skill_penalty']==10
+    assert row.calculation['critical_skill_penalty']==pytest.approx(15*w['typescript']/total)
+    assert 'SQL (inferred from Postgres)' in next(r.text for r in row.reasons if r.id=='required')
     assert validate_ranking([row],c,0,{row.job.id:j})['score_errors']==0
+    exact,_,_=ranked({'skills':['Python','SQL']},job_at(required_skills=['Python','SQL'],preferred_skills=[],tools_and_technologies=[]))
+    deeper,_,_=ranked({'skills':['Python','SQL','FastAPI','Docker']},job_at(required_skills=['Python','SQL','FastAPI','Docker'],preferred_skills=[],tools_and_technologies=[]))
+    # Full coverage of more (and rarer) listed skills is stronger evidence than 2 of 2.
+    assert exact.components['required_skills'].score<deeper.components['required_skills'].score<100
     transfer,_,_=ranked({'skills':['JavaScript']},job_at(required_skills=['TypeScript']))
     assert not transfer.matched_required and transfer.transferable_skills and transfer.transferable_skills[0]['counts_as_requirement_match'] is False
 
@@ -412,7 +422,7 @@ def test_ai_review_bad_output_conflict_and_all_keys_busy_leave_grounded_results(
 
 def test_stable_equal_scores_use_id_and_preferred_skill_absence_does_not_penalize(application):
     initialize_database(application.state.engine)
-    first=job_at(required_skills=['Python'],preferred_skills=[],work_mode='remote')
+    first=job_at(required_skills=['Python'],preferred_skills=[],tools_and_technologies=[],work_mode='remote')
     second=first.model_dump(mode='json');second['id']='demo-tie-z';second['company']='Unique Example';second['application_url']=second['source_url']='https://example.invalid/jobs/demo-tie-z'
     payload={'candidate':{'skills':['Python']},'jobs':[second,first.model_dump(mode='json')],'user_scope':'synthetic','minimum_score':0,'use_ai':False,'as_of':'2026-10-19'}
     result=direct_flow(payload,application.state.settings,GroqKeyManager((),5))

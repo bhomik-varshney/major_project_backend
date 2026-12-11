@@ -1,4 +1,7 @@
 """Configurable evidence-weighted matching; no LLM can change these scores."""
+from collections import Counter
+from functools import lru_cache
+import json
 import math
 import re
 from datetime import date
@@ -16,6 +19,40 @@ def component(score,reason,evidence=(),state=None):
     return MatchComponent(score=score,state=state,reason=reason,evidence=list(evidence))
 
 
+# Requirement weighting: a rarer skill (FastAPI) is stronger evidence of fit than
+# a ubiquitous one (Python, Git). Square-rooted smoothed IDF over the frozen
+# dataset keeps the spread moderate (Python ~1.3, FastAPI ~2.3).
+REQUIRED_PRIOR=1.0   # pseudo-weight of one unlisted requirement: more matched evidence -> more confidence
+LEXICAL_FALLBACK_SHARE=.5
+IMPLIED_CREDIT=.75   # an inferred skill (LangGraph -> LLMs) is partial, not exact, evidence
+WEIGHTS_VERSION='hybrid-v3-weighted-skills-relative-text'
+
+
+@lru_cache(maxsize=1)
+def corpus_skill_frequencies():
+    from app.providers.job_dataset import DATA_PATH
+    from app.services.skill_taxonomy import canonical_skill
+    try:raw=json.loads(DATA_PATH.read_text())
+    except (OSError,ValueError):return 0,{}
+    counts=Counter()
+    for job in raw if isinstance(raw,list) else []:
+        counts.update({canonical_skill(v) for key in ('required_skills','preferred_skills','tools_and_technologies') for v in job.get(key) or [] if str(v).strip()})
+    return len(raw),dict(counts)
+
+
+def skill_weight(normalized):
+    total,counts=corpus_skill_frequencies()
+    return round(math.sqrt(math.log((1+total)/(1+counts.get(normalized,0)))+1),6)
+
+
+def coverage(matched,missing,prior=0.0):
+    """Weighted share of listed skills supported; returns (score or None, weighted missing fraction)."""
+    total=sum(m['weight'] for m in matched)+sum(m['weight'] for m in missing)
+    if not total:return None,0
+    got=sum(m['weight']*(IMPLIED_CREDIT if m['match_type']=='implied' else 1) for m in matched)
+    return 100*got/(total+prior),sum(m['weight'] for m in missing)/total
+
+
 def overlap(candidate,requirements):
     by_token={}
     for mapping in candidate['skill_mappings']:by_token.setdefault(mapping['normalized'],[]).append(mapping)
@@ -23,10 +60,26 @@ def overlap(candidate,requirements):
     for requirement in requirements:
         if requirement['normalized'] in seen:continue
         seen.add(requirement['normalized'])
-        if requirement['normalized'] in by_token:
-            matched.append({**requirement,'match_type':'exact' if any(relationship(m['original'],requirement['original'])=='exact' for m in by_token[requirement['normalized']]) else 'synonym','candidate_evidence':by_token[requirement['normalized']]})
-        else:missing.append({**requirement,'reason':'No equivalent explicit skill/technology field is present in the confirmed profile; narrative mentions and related tools require review.'})
+        weighted={**requirement,'weight':skill_weight(requirement['normalized'])}
+        evidence=by_token.get(requirement['normalized'])
+        if evidence:
+            direct=[m for m in evidence if not m.get('implied_by')]
+            kind='implied' if not direct else 'exact' if any(relationship(m['original'],requirement['original'])=='exact' for m in direct) else 'synonym'
+            matched.append({**weighted,'match_type':kind,'candidate_evidence':direct or evidence})
+        else:missing.append({**weighted,'reason':'No equivalent explicit skill/technology field is present in the confirmed profile; narrative mentions and related tools require review.'})
     return matched,missing
+
+
+def scale_text(raw,reference):
+    """Relative score fusion: text similarity relative to the strongest match among the jobs compared."""
+    if raw is None or reference is None:return raw
+    return 100*raw/reference if reference>0 else 0.0
+
+
+def skill_label(m):
+    if m['match_type']!='implied':return m['original']
+    sources=sorted({e['original'] for e in m['candidate_evidence']})
+    return m['original']+' (inferred from '+', '.join(sources[:2])+(f' +{len(sources)-2}' if len(sources)>2 else '')+')'
 
 
 def explicit_years(experience,as_of):
@@ -107,28 +160,36 @@ def role_component(candidate,normalized_job):
     return component(max(scores) if scores else None,'Overlap between explicit preferred-role terms and the job title/category.',[{'candidate_path':'preferred_roles','job_path':'title'},{'candidate_path':'preferred_roles','job_path':'category'}],state='likely_match' if scores and max(scores)>0 else None)
 
 
-def score_job(candidate,normalized_job,baseline,project_score,interest_score,semantic,settings,as_of,lexical_score=None,lexical_name='tfidf'):
+def score_job(candidate,normalized_job,baseline,project_score,interest_score,semantic,settings,as_of,lexical_score=None,lexical_name='tfidf',text_reference=None):
     lexical_score=baseline if lexical_score is None else lexical_score
+    raw_text={'lexical':lexical_score,'project':project_score,'interests':interest_score}
+    reference=text_reference or {}
+    lexical_score,project_score,interest_score=(scale_text(raw_text[k],reference.get(k)) for k in ('lexical','project','interests'))
+    relative=' Scaled relative to the strongest text match among the jobs compared (best = 100).' if text_reference else ''
     job=normalized_job['original'];required,missing=overlap(candidate,normalized_job['required']);preferred,preferred_missing=overlap(candidate,normalized_job['preferred'])
     known_skills=bool(candidate['skill_tokens'])
     required_total=len(required)+len(missing);preferred_total=len(preferred)+len(preferred_missing)
+    required_score,missing_share=coverage(required,missing,REQUIRED_PRIOR)
+    preferred_score,_=coverage(preferred,preferred_missing)
     parts={
         'semantic':component(semantic,'Cosine similarity from the configured semantic embedding model.' if semantic is not None else 'Semantic embeddings are unavailable; this component is not scored.'),
-        'lexical_similarity':component(lexical_score,('Visible TF-IDF baseline used as fallback text similarity.' if lexical_name=='tfidf' else 'BM25 query saturation fraction used as fallback text similarity.') if semantic is None else 'Semantic embeddings are active; baseline remains separately visible.',state='likely_match') if semantic is None else component(None,'Semantic model supplies the text-similarity component.',state='not_applicable'),
-        'required_skills':component(100*len(required)/required_total if required_total and known_skills else None,'Fraction of distinct listed required skills supported by explicit confirmed skill/technology fields.' if required_total else 'No usable required-skill requirements are listed.',[{'candidate_path':m['candidate_evidence'][0]['source_path'],'job_path':m['source_path']} for m in required],state='not_applicable' if not required_total else None),
-        'preferred_skills':component(100*len(preferred)/preferred_total if preferred_total and known_skills else None,'Fraction of distinct preferred skills supported; repeated required skills are not counted twice.',[{'candidate_path':m['candidate_evidence'][0]['source_path'],'job_path':m['source_path']} for m in preferred],state='not_applicable' if not preferred_total else None),
+        'lexical_similarity':component(lexical_score,('TF-IDF text similarity used as fallback for semantic similarity.' if lexical_name=='tfidf' else 'BM25 query saturation fraction used as fallback text similarity.')+relative if semantic is None else 'Semantic embeddings are active; baseline remains separately visible.',state='likely_match') if semantic is None else component(None,'Semantic model supplies the text-similarity component.',state='not_applicable'),
+        'required_skills':component(required_score if required_total and known_skills else None,'Rarity-weighted share of listed required skills supported by confirmed skill/technology fields; rarer skills count more, inferred skills count 75%, and jobs listing more skills you match give stronger evidence.' if required_total else 'No usable required-skill requirements are listed.',[{'candidate_path':m['candidate_evidence'][0]['source_path'],'job_path':m['source_path']} for m in required],state='not_applicable' if not required_total else None),
+        'preferred_skills':component(preferred_score if preferred_total and known_skills else None,'Rarity-weighted share of preferred skills and listed tools supported; repeated required skills are not counted twice.',[{'candidate_path':m['candidate_evidence'][0]['source_path'],'job_path':m['source_path']} for m in preferred],state='not_applicable' if not preferred_total else None),
         'title_category':role_component(candidate,normalized_job),
-        'project_experience':component(project_score if candidate['project_experience_text'] else None,'Relevance of confirmed project/work text to the listing. Uses semantic cosine when available, otherwise TF-IDF.',[{'candidate_path':'projects/experience','job_path':'description/responsibilities'}],state='likely_match' if candidate['project_experience_text'] else None),
+        'project_experience':component(project_score if candidate['project_experience_text'] else None,'Relevance of confirmed project/work text to the listing. Uses semantic cosine when available, otherwise TF-IDF.'+relative,[{'candidate_path':'projects/experience','job_path':'description/responsibilities'}],state='likely_match' if candidate['project_experience_text'] else None),
         'education':education_component(candidate,job),'experience':experience_component(candidate,job,as_of),'location':location_component(candidate,job),
-        'interests':component(interest_score if candidate['interests_text'] else None,'TF-IDF alignment of the confirmed summary and preferred roles with this opportunity.',[{'candidate_path':'career_objective/preferred_roles','job_path':'title/category/description'}],state='likely_match' if candidate['interests_text'] else None)}
+        'interests':component(interest_score if candidate['interests_text'] else None,'TF-IDF alignment of the confirmed summary and preferred roles with this opportunity.'+relative,[{'candidate_path':'career_objective/preferred_roles','job_path':'title/category/description'}],state='likely_match' if candidate['interests_text'] else None)}
     for key,part in parts.items():part.configured_weight=settings.matching_weights.get('semantic' if key=='lexical_similarity' and semantic is None else key,0)
+    # Keyword overlap is a weaker stand-in for semantic similarity: it inherits half the weight.
+    if semantic is None:parts['lexical_similarity'].configured_weight*=LEXICAL_FALLBACK_SHARE
     if semantic is None:parts['semantic'].configured_weight=0
     available=sum(p.configured_weight for p in parts.values() if p.score is not None)
     for part in parts.values():
         if part.score is not None and available:
             part.effective_weight=part.configured_weight/available;part.contribution=part.score*part.effective_weight
     weighted=sum(p.contribution for p in parts.values())
-    penalty=settings.matching_critical_penalty*len(missing)/required_total if required_total and known_skills else 0
+    penalty=settings.matching_critical_penalty*missing_share if required_total and known_skills else 0
     ceiling=settings.matching_unknown_ceiling_base+(100-settings.matching_unknown_ceiling_base)*available
     final=max(0,min(100,ceiling,weighted-penalty))
     transferable=[]
@@ -138,8 +199,8 @@ def score_job(candidate,normalized_job,baseline,project_score,interest_score,sem
                 transferable.append({'candidate_skill':a,'job_skill':m['original'],'reason':TRANSFER[(a,m['normalized'])],'counts_as_requirement_match':False})
     reasons=[]
     def reason(id,kind,text,evidence=()):reasons.append(MatchReason(id=id,kind=kind,text=text,evidence=list(evidence)))
-    if required:reason('required','positive',f'{len(required)} of {required_total} listed required skills are documented: '+', '.join(m['original'] for m in required)+'.',parts['required_skills'].evidence)
-    if preferred:reason('preferred','positive','Documented preferred skills: '+', '.join(m['original'] for m in preferred)+'.',parts['preferred_skills'].evidence)
+    if required:reason('required','positive',f'{len(required)} of {required_total} listed required skills are documented: '+', '.join(skill_label(m) for m in required)+'.',parts['required_skills'].evidence)
+    if preferred:reason('preferred','positive','Documented preferred skills and tools: '+', '.join(skill_label(m) for m in preferred)+'.',parts['preferred_skills'].evidence)
     if missing:reason('missing','gap','Required skills without confirmed explicit skill-field evidence: '+', '.join(m['original'] for m in missing)+'. This does not establish that you lack them.',[{'job_path':m['source_path']} for m in missing])
     if not known_skills:reason('skills_unknown','limitation','No explicit confirmed skill evidence is available. Skill components and the critical-skill penalty are unknown, not zero.')
     for key in ('title_category','experience','education','location'):
@@ -153,7 +214,9 @@ def score_job(candidate,normalized_job,baseline,project_score,interest_score,sem
     calculation={'weighted_sum':weighted,'available_weight':available,'critical_skill_penalty':penalty,'critical_policy':'All listed required skills are treated as critical evidence requirements.',
         'critical_penalty_max':settings.matching_critical_penalty,'unknown_ceiling_base':settings.matching_unknown_ceiling_base,
         'uncertainty_ceiling':ceiling,'formula':'max(0, min(100, uncertainty_ceiling, sum(component.score * effective_weight) - critical_skill_penalty))',
-        'semantic_fallback':semantic is None,'weights_version':'hybrid-v2-retrieval','unrounded_final':final}
+        'semantic_fallback':semantic is None,'weights_version':WEIGHTS_VERSION,'unrounded_final':final,
+        'lexical_fallback_share':LEXICAL_FALLBACK_SHARE if semantic is None else None,'skill_weighting':{'method':'sqrt(smoothed IDF) of each skill over the frozen job dataset','required_prior_weight':REQUIRED_PRIOR,'implied_credit':IMPLIED_CREDIT},
+        'text_scaling':{'method':'relative_to_best_in_comparison' if text_reference else 'none','reference':{k:reference.get(k) for k in raw_text} if text_reference else None,'raw':raw_text}}
     calculation['reason_catalog_hash']=fingerprint([r.model_dump() for r in reasons])
     return RankedMatch(job=job,rank=1,baseline_score=round(baseline,4),hybrid_score=round(final,4),components=parts,calculation=calculation,
         matched_required=required,matched_preferred=preferred,missing_required=missing,missing_preferred=preferred_missing,transferable_skills=transferable,
@@ -194,10 +257,11 @@ def validate_ranking(results,candidate,minimum,normalized_jobs):
         if abs(expected-row.hybrid_score)>.00011:raise ValueError('score_calculation_mismatch')
         required,missing=overlap(candidate,normalized_jobs[job.id]['required'])
         if row.matched_required!=required or row.missing_required!=missing:raise ValueError('unsupported_matched_skill')
-        required_score=100*len(required)/(len(required)+len(missing)) if required or missing else None
+        required_score,missing_share=coverage(required,missing,REQUIRED_PRIOR)
         expected_skill=required_score if candidate['skill_tokens'] else None
-        if row.components['required_skills'].score!=expected_skill:raise ValueError('required_component_mismatch')
-        penalty=row.calculation['critical_penalty_max']*len(missing)/(len(required)+len(missing)) if candidate['skill_tokens'] and (required or missing) else 0
+        actual=row.components['required_skills'].score
+        if (actual is None)!=(expected_skill is None) or (actual is not None and abs(actual-expected_skill)>1e-9):raise ValueError('required_component_mismatch')
+        penalty=row.calculation['critical_penalty_max']*missing_share if candidate['skill_tokens'] and (required or missing) else 0
         if abs(penalty-row.calculation['critical_skill_penalty'])>1e-6:raise ValueError('penalty_mismatch')
         preferred,preferred_missing=overlap(candidate,normalized_jobs[job.id]['preferred'])
         if row.matched_preferred!=preferred or row.missing_preferred!=preferred_missing:raise ValueError('unsupported_preferred_skill')

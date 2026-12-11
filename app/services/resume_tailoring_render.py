@@ -50,11 +50,29 @@ def short_links(links,header=False):
     return result
 
 
+def display_period(value):
+    """Compact right-column wording; the same text is what the PDF checks expect."""
+    return re.sub(r'\bExpected\s+Graduation\b','Expected',value or '',flags=re.I).strip()
+
+
 def aligned_line(left,right,bold=False,italic=False):
     style=r'\bfseries ' if bold else r'\itshape ' if italic else ''
-    # Fixed date/location columns prevent collision with long organisations.
-    return (r'\noindent\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X@{\hspace{.02\linewidth}}>{\raggedleft\arraybackslash}p{.24\linewidth}@{}}'+
+    # The date/location column takes only its natural width; long organisations
+    # wrap inside the left column instead of colliding with it.
+    return (r'\noindent\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X@{\hspace{1em}}r@{}}'+
             style+escape(left)+' & '+escape(right)+r'\tabularnewline\end{tabularx}\par\nopagebreak')
+
+
+def fit_title_line(title,tech,links,skills_shown,margin,font):
+    """Drop trailing project technologies (only those also shown in Technical Skills)
+    while title + technologies + links would not fit on one line, so the links stay
+    on the title line instead of wrapping onto a line of their own."""
+    budget=(8.5-2*margin)*13.0*(11/(font or 11))
+    def width(values):
+        return 1.12*len(title)+(0.95*(len(', '.join(values))+3) if values else 0)+sum(len(v)+3 for v in links)+3
+    tech=list(tech)
+    while len(tech)>1 and width(tech)>budget and tech[-1].casefold() in skills_shown:tech.pop()
+    return tech
 
 
 def populate(draft,spacing=6,margin=0.75,font=None,merge_skills=False):
@@ -87,10 +105,10 @@ def populate(draft,spacing=6,margin=0.75,font=None,merge_skills=False):
         else:
             for e in entries:
                 if section=='experience':
-                    body.append(aligned_line(e.title,e.period,bold=True))
+                    body.append(aligned_line(e.title,display_period(e.period),bold=True))
                     body.append(aligned_line(e.subtitle,e.location,italic=True))
                 elif section=='education':
-                    body.append(aligned_line(e.title,e.period,bold=True))
+                    body.append(aligned_line(e.title,display_period(e.period),bold=True))
                     grade=e.grade if re.match(r'^(?:CGPA|CGPI|GPA|Grade)\b',e.grade,re.I) else 'Grade / CGPA: '+e.grade if e.grade else ''
                     details=[v for v in (e.subtitle,e.location,grade) if v]
                     if details:body.append(escape(' · '.join(details))+r'\par\nopagebreak')
@@ -98,11 +116,13 @@ def populate(draft,spacing=6,margin=0.75,font=None,merge_skills=False):
                     heading=escape(display_title(e)) if section in {'achievements','certifications','publications'} else r'\textbf{'+escape(display_title(e))+'}'
                     right=[]
                     if section=='projects':
-                        tech=project_technologies(e,draft.entries)
+                        links=short_links(display_project_links(e))
+                        labels=[v['label'] for v in links]+([display_period(e.period)] if e.period else [])
+                        tech=fit_title_line(display_title(e),project_technologies(e,draft.entries),labels,visible_skills,margin,font)
                         if tech:heading+=' '+r'\textit{('+escape(', '.join(tech))+')}'
                         # Short labels never split across lines (e.g. "Hugging Face").
-                        right=[r'\mbox{'+resume_link(v)+'}' for v in short_links(display_project_links(e))]
-                    if e.period:right.append(escape(e.period))
+                        right=[r'\mbox{'+resume_link(v)+'}' for v in links]
+                    if e.period:right.append(escape(display_period(e.period)))
                     # TeXbook trailing-text idiom: stays on the title line when it fits,
                     # otherwise wraps to the next line still flush right.
                     if right:heading+=(r'{\unskip\nobreak\hfil\penalty50\hskip1em\hbox{}\nobreak\hfil '
@@ -126,7 +146,7 @@ def expected_text(draft):
     values=[('name',draft.name),('summary',draft.summary),('phone',draft.phone),('email',draft.email),('location',draft.location)]
     for e in draft.entries:
         values.append((e.id+'.title',display_title(e)))
-        values.extend((e.id+'.'+k,getattr(e,k)) for k in ('subtitle','period','location','grade'))
+        values.extend((e.id+'.'+k,display_period(e.period) if k=='period' else getattr(e,k)) for k in ('subtitle','period','location','grade'))
         values.extend((e.id+'.technology',v) for v in e.technologies)
         values.extend((e.id+'.bullet',b['text']) for b in e.bullets)
         values.extend((e.id+'.link_label',v['label']) for v in short_links(display_project_links(e) if e.section=='projects' else e.links))
@@ -177,7 +197,7 @@ def pdf_quality(path,draft,log=''):
             aligned_dates=0
             for e in draft.entries:
                 if e.section not in {'experience','education'} or not e.period:continue
-                pattern=r'\s+'.join(re.escape(v) for v in e.period.split())
+                pattern=r'\s+'.join(re.escape(v) for v in display_period(e.period).split())
                 match=re.search(pattern,extracted)
                 if match:
                     rects=[b for c,b in chars[match.start():match.end()] if c.strip()]
@@ -200,7 +220,7 @@ def pdf_quality(path,draft,log=''):
                     if dx>1.5 and dy>3 and dx*dy>.45*max(1,min(area,other_area)):issues.append('possible_text_overlap');break
             image_count=sum(obj.type==pdfium.raw.FPDF_PAGEOBJ_IMAGE for obj in page.get_objects())
             if image_count:issues.append('unexpected_image')
-            page.render(scale=1.5).to_pil().save(Path(path).parent/'preview.png');tp.close();page.close()
+            page.render(scale=2).to_pil().save(Path(path).parent/'preview.png');tp.close();page.close()
         if re.search(r'Overfull \\[hv]box|Missing character:',log):issues.append('layout_or_missing_glyph')
         lines=[normalized(line) for line in text.splitlines()]
         positions=[lines.index(normalized(LABELS[s])) if normalized(LABELS[s]) in lines else -1 for s in draft.section_order if s=='summary' or any(e.section==s for e in draft.entries)]

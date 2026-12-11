@@ -125,7 +125,11 @@ def test_derived_role_topics_never_invent_preferences_or_skills():
     candidate=normalize_candidate(facts)
     assert candidate['derived_role_topics'] and not candidate['preferred_roles']
     assert not any(t['counts_as_preference'] or t['counts_as_required_skill'] for t in candidate['derived_role_topics'])
-    assert 'machine learning' not in candidate['skill_tokens'] and 'llms' not in candidate['skill_tokens']
+    assert 'machine learning' not in candidate['skill_tokens']
+    # LLMs may only come from the explicitly listed LangGraph skill, labelled as inferred;
+    # never from the role title or the project description.
+    assert [(m['normalized'],m['source_path'],m.get('implied_by')) for m in candidate['skill_mappings'] if m['normalized']=='llms']==[('llms','skills.1','langgraph')]
+    assert 'llms' not in normalize_candidate({k:v for k,v in facts.items() if k!='skills'})['skill_tokens']
     assert derived_topics({'skills':['Python'],'projects':[{'name':'maintain services'}]})==[]
 
 
@@ -158,7 +162,13 @@ def test_saved_threshold_can_be_lowered_to_zero_and_fractional_values(client,app
         from app.services.match_normalization import normalize_job
         rows.append(score_job(candidate,normalize_job(job),baseline,0,0,None,Settings(_env_file=None),date(2026,10,19)))
     rows.sort(key=lambda r:-r.hybrid_score)
-    assert sorted(r.hybrid_score for r in rows)==pytest.approx([0,.05,.25,.75,50,62.5])
+    from app.services.match_scoring import LEXICAL_FALLBACK_SHARE
+    weights=Settings(_env_file=None).matching_weights
+    lexical=weights['semantic']*LEXICAL_FALLBACK_SHARE;available=lexical+weights['interests']
+    ceiling=50+50*available
+    expected=[min(ceiling,v*lexical/available) for v in (0,.0625,.3125,.9375,62.5,100)]
+    assert sorted(r.hybrid_score for r in rows)==pytest.approx(expected,abs=1e-4)
+    assert expected[-2]>=40 and expected[-1]==pytest.approx(ceiling)
     with application.state.session_factory() as db:
         p=db.scalar(select(CandidateProfile));run=MatchingRun(user_id=p.user_id,profile_revision=p.revision,candidate_hash='test',status='completed',stage='completed',request={'minimum_score':30,'filters':{}},total_jobs=6,eligible_jobs=6,result_count=2,dataset_version='test',dataset_reference_date='2026-10-19',config={},validation={})
         db.add(run);db.flush();id=run.id
@@ -166,7 +176,7 @@ def test_saved_threshold_can_be_lowered_to_zero_and_fractional_values(client,app
             row.rank=rank;db.add(MatchingResult(run_id=id,job_id=row.job.id,rank=rank,hybrid_score=row.hybrid_score,baseline_score=row.baseline_score,normalized_job={},data=row.model_dump(mode='json')))
         db.commit()
     assert client.get(f'/api/v1/matching/runs/{id}/results').json()['total']==2
-    for threshold,expected in ((0,6),(.1,4),(.5,3),(50,2),(62.5,1),(100,0)):
+    for threshold,expected in ((0,6),(.1,4),(.5,3),(40,2),(ceiling,1),(100,0)):
         result=client.get(f'/api/v1/matching/runs/{id}/results',params={'minimum_score':threshold}).json()
         assert result['total']==expected and result['diagnostics']['effective_minimum_score']==threshold
         assert all(row['hybrid_score']>=threshold for row in result['items'])

@@ -106,13 +106,17 @@ def compare(inventory,requirements):
 def score_context(facts,jobs,settings,as_of):
     candidate=normalize_candidate(facts);normalized=[normalize_job(j) for j in jobs]
     baseline=TfidfBaseline([candidate['text']]+[j['text'] for j in normalized])
-    rows={};features={}
+    rows={};features={};raw={}
     for job in normalized:
         score=baseline.similarity(baseline.vector(candidate['text']),baseline.vector(job['text']))
         project=baseline.similarity(baseline.vector(candidate['project_experience_text']),baseline.vector(job['project_text']))
         interests=baseline.similarity(baseline.vector(candidate['interests_text']),baseline.vector(job['text']))
-        features[job['original']['id']]=(job,score,project,interests)
-        rows[job['original']['id']]=score_job(candidate,job,score,project,interests,None,settings,as_of)
+        raw[job['original']['id']]=(job,score,project,interests)
+    # Same relative text scaling as matching, over the jobs analysed together.
+    reference={k:max((v[n] for v in raw.values()),default=0) for n,k in ((1,'lexical'),(2,'project'),(3,'interests'))}
+    for id,(job,score,project,interests) in raw.items():
+        features[id]=(job,score,project,interests,reference)
+        rows[id]=score_job(candidate,job,score,project,interests,None,settings,as_of,text_reference=reference)
     return rows,features
 
 def priority_components(gap,selected_count,corpus_count,inventory,weights):
@@ -146,8 +150,8 @@ def aggregate_gaps(facts,inventory,comparisons,jobs,corpus_counts,corpus_count,s
             current=rows[id];simulated=current
             if skill!='__requirements_unknown__':
                 hypothetical=deepcopy(facts);hypothetical['skills']=list(hypothetical.get('skills',[]))+[entries[0].requirement.original]
-                job,lexical,project,interests=features[id]
-                simulated=score_job(normalize_candidate(hypothetical),job,lexical,project,interests,None,settings,as_of)
+                job,lexical,project,interests,reference=features[id]
+                simulated=score_job(normalize_candidate(hypothetical),job,lexical,project,interests,None,settings,as_of,text_reference=reference)
             impacts.append(ImpactEstimate(job_id=id,current_score=current.hybrid_score,simulated_score=simulated.hybrid_score,delta=round(simulated.hybrid_score-current.hybrid_score,4),saved_match_score=(saved_scores or {}).get(id)))
         counts=corpus_counts.get(skill,{'required':0,'preferred':0})
         gap=dict(id='gap-'+fingerprint(skill)[:20],skill=entries[0].requirement.original,normalized=skill,category=entries[0].requirement.category,requirement_type=kind,

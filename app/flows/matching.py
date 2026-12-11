@@ -111,10 +111,15 @@ class CareerMatchingFlow(Flow[MatchingState]):
         self.begin('calculating_hybrid','Hybrid Ranking Agent')
         scores,projects=self._semantic,self._semantic_projects
         as_of=date.fromisoformat(self._input['as_of'])
+        lexical_scores=next(m.scores for m in self._retrieval_methods if m.name==self._settings.matching_lexical_strategy)
+        project_scores=projects if projects is not None else self._project_scores
+        # Relative score fusion: raw text cosines are tiny for long resumes vs short
+        # listings, so each text feature is scaled to the best value among the jobs scored.
+        reference={'lexical':max((lexical_scores[i] for i in self._selected),default=0),'project':max((project_scores[i] for i in self._selected),default=0),'interests':max((self._interest_scores[i] for i in self._selected),default=0)}
         for i in self._selected:
             job=self.state.jobs[i]
-            lexical=next(m.scores[i] for m in self._retrieval_methods if m.name==self._settings.matching_lexical_strategy)
-            row=score_job(self.state.candidate,job,self._baseline_scores[i],projects[i] if projects is not None else self._project_scores[i],self._interest_scores[i],scores[i] if scores is not None else None,self._settings,as_of,lexical_score=lexical,lexical_name=self._settings.matching_lexical_strategy)
+            lexical=lexical_scores[i]
+            row=score_job(self.state.candidate,job,self._baseline_scores[i],project_scores[i],self._interest_scores[i],scores[i] if scores is not None else None,self._settings,as_of,lexical_score=lexical,lexical_name=self._settings.matching_lexical_strategy,text_reference=reference)
             row.method_scores={m.name:m.scores[i] if m.scores is not None else None for m in self._retrieval_methods}
             row.method_scores['bm25_raw']=next(m.raw[i] for m in self._retrieval_methods if m.name=='bm25')
             row.method_scores['lexical']=lexical

@@ -110,7 +110,8 @@ def test_new_template_neutralizes_parfill_and_keeps_supplied_class_unchanged():
     tex=populate(draft)
     assert r'\setlength{\parfillskip}{0pt plus 1fil}' in tex
     assert 'Ligatures=NoCommon,Kerning=Off' in tex
-    assert r'\begin{tabularx}' in tex and r'\raggedleft' in tex
+    # Dates/locations use a natural-width right column, not a fixed 24% column.
+    assert r'\begin{tabularx}' in tex and r'X@{\hspace{1em}}r@{}' in tex and r'p{.24\linewidth}' not in tex
     assert 'React Native Developer Intern | Remote' not in tex
 
 
