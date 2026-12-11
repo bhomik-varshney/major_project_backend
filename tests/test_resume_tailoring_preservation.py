@@ -118,10 +118,11 @@ def test_non_overflow_qa_failure_never_drops_content(tmp_path,monkeypatch):
     assert exc.value.code=='resume_pdf_quality_failed' and len(seen)==3
     assert all(current==d.model_dump() for current in seen) and not exc.value.audit['corrections']
 
-def test_no_space_is_explicit_and_never_shrinks_font_or_invents_omissions(tmp_path):
+def test_no_space_is_explicit_and_never_shrinks_font_below_floor_or_invents_omissions(tmp_path):
     f,j=regression();f['projects']*=6;s=catalog(f,j,{});d=assemble(f,j,s)
     with pytest.raises(RenderFailure) as exc:compile_resume(d,s,f,j,tmp_path,Settings())
-    assert exc.value.code=='resume_insufficient_space' and len(exc.value.audit['attempts'])==3
+    assert exc.value.code=='resume_insufficient_space' and len(exc.value.audit['attempts'])==4
+    assert min(a['layout']['body_font_pt'] for a in exc.value.audit['attempts'])>=10.5
     assert r'\LoadClass[11pt,letterpaper]' in (tmp_path/'resume.cls').read_text()
     assert len([e for e in d.entries if e.section=='projects'])==24
 

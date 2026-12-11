@@ -211,13 +211,14 @@ class ResumeTailoringProcessor:
                 directory=self.settings.data_dir.resolve()/'tailored_resumes'/row.id
                 change(db,row,row.revision,status='rendering',stage='LaTeX Resume Generation Agent',artifact_dir=str(directory))
                 draft=ResumeDraft.model_validate(row.data['draft']);source=deepcopy(row.data['catalog']);db.commit()
-            final,render=compile_resume(draft,source,payload['facts'],payload['job'],directory,self.settings,lambda:progress(None))
+            final,render=compile_resume(draft,source,payload['facts'],payload['job'],directory,self.settings,lambda:progress(None),
+                allow_trim=bool(payload['options'].get('allow_trim')))
             with self.factory() as db:
                 row=db.get(TailoredResumeVersion,id)
                 if row.active_operation!=operation:raise Stopped()
                 validation=validate(final,source,payload['facts'],payload['job']);validation['one_page']='passed'
                 change(db,row,row.revision,status='needs_review',stage='One-page PDF ready — review changes and approve',active_operation=None,
-                    data={**row.data,'draft':final.model_dump(),'render':render,'validation':validation,'report':report(final,source,payload['facts'])})
+                    data={**row.data,'draft':final.model_dump(),'catalog':source,'render':render,'validation':validation,'report':report(final,source,payload['facts'])})
                 history(row,'validated');history(row,'needs_review');event(db,row,'RUN_FINISHED',stage=row.stage);db.commit()
         except Stopped:pass
         except RenderFailure as exc:self.fail(id,operation,exc.code,exc.audit)

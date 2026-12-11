@@ -27,6 +27,29 @@ def resume_link(link):
     return href(link['url'],'')[:-1]+label+'}'
 
 
+PLATFORMS={'github.com':'GitHub','gitlab.com':'GitLab','linkedin.com':'LinkedIn','kaggle.com':'Kaggle','leetcode.com':'LeetCode',
+    'huggingface.co':'Hugging Face','medium.com':'Medium','x.com':'X','twitter.com':'X','behance.net':'Behance','dribbble.com':'Dribbble',
+    'codeforces.com':'Codeforces','codechef.com':'CodeChef','stackoverflow.com':'Stack Overflow','orcid.org':'ORCID','scholar.google.com':'Google Scholar',
+    'youtube.com':'Video','youtu.be':'Video'}
+# Generic source prefixes the PDF QA rejects as placeholders get a plain readable name.
+PREFIX={'Repository':'Code','Deployment':'Demo','Project link':'Link','Additional link':'Link','Website':'Website','Demo':'Demo','Video':'Video'}
+
+def platform(url):
+    from urllib.parse import urlsplit
+    host=(urlsplit(url).hostname or '').lower().removeprefix('www.')
+    return next((name for domain,name in PLATFORMS.items() if host==domain or host.endswith('.'+domain)),None)
+
+def short_links(links,header=False):
+    """Short visible labels (GitHub · LinkedIn · Portfolio); the full URL stays the link target."""
+    result=[];used=set()
+    for link in links:
+        prefix=link['label'].split(':',1)[0].strip() if ':' in link['label'] else ''
+        label=platform(link['url']) or ('Portfolio' if header else PREFIX.get(prefix,prefix or 'Link'))
+        if label in used:label=label+' '+str(sum(1 for u in used if u.split(' ')[0]==label)+1)
+        used.add(label);result.append({**link,'label':label})
+    return result
+
+
 def aligned_line(left,right,bold=False,italic=False):
     style=r'\bfseries ' if bold else r'\itshape ' if italic else ''
     # Fixed date/location columns prevent collision with long organisations.
@@ -34,17 +57,16 @@ def aligned_line(left,right,bold=False,italic=False):
             style+escape(left)+' & '+escape(right)+r'\tabularnewline\end{tabularx}\par\nopagebreak')
 
 
-def populate(draft,spacing=6):
+def populate(draft,spacing=6,margin=0.75,font=None,merge_skills=False):
     contact=[]
     if draft.location:contact.append(escape('India' if draft.location.casefold()=='india' else draft.location))
     if draft.email:contact.append(escaped_email(draft.email))
     if draft.phone:contact.append(escape(draft.phone))
     first=r'\personalInfo{'+r'\parbox{\linewidth}{\centering '+r'\infoSeparator '.join(contact)+'}}'
-    # Profile URLs themselves identify the platform; no generic-only labels.
-    profile_links=[{**v,'label':v['label'].split(': ',1)[-1]} for v in draft.links]
+    # One header line of short, clickable platform labels; the URL stays the target.
+    profile_links=short_links(draft.links,header=True)
     if profile_links:
-        separator=r'\infoSeparator ' if sum(len(v['label']) for v in profile_links)<100 else r'\\ '
-        first+=r'\personalInfo{\parbox{\linewidth}{\centering '+separator.join(resume_link(v) for v in profile_links)+'}}'
+        first+=r'\personalInfo{\parbox{\linewidth}{\centering '+r'\infoSeparator '.join(resume_link(v) for v in profile_links)+'}}'
     sections=[]
     visible_skills={e.title.casefold() for e in draft.entries if e.section=='skills'}
     for section in draft.section_order:
@@ -53,9 +75,15 @@ def populate(draft,spacing=6):
         if not entries:continue
         body=[]
         if section=='skills':
+            rows=[]
             for group,values in skill_rows(entries).items():
                 labels=[r'\mbox{'+escape(v)+'}' if len(v)<44 else escape(v) for v in values]
-                body.append(r'{\hangindent=1em\hangafter=1\noindent\textbf{'+escape(group)+':} '+', '.join(labels)+r'\par}')
+                text=r'\textbf{'+escape(group)+':} '+', '.join(labels)
+                size=len(group)+sum(len(v)+2 for v in values)
+                # Compact fit: two short groups share a line instead of one each.
+                if merge_skills and rows and rows[-1][1]+size<105 and rows[-1][2]==1:rows[-1]=(rows[-1][0]+r'\quad '+text,rows[-1][1]+size,2)
+                else:rows.append((text,size,1))
+            for text,_,_ in rows:body.append(r'{\hangindent=1em\hangafter=1\noindent '+text+r'\par}')
         else:
             for e in entries:
                 if section=='experience':
@@ -68,21 +96,30 @@ def populate(draft,spacing=6):
                     if details:body.append(escape(' · '.join(details))+r'\par\nopagebreak')
                 else:
                     heading=escape(display_title(e)) if section in {'achievements','certifications','publications'} else r'\textbf{'+escape(display_title(e))+'}'
-                    if e.period:heading+=r'\hfill '+escape(e.period)
+                    right=[]
                     if section=='projects':
                         tech=project_technologies(e,draft.entries)
                         if tech:heading+=' '+r'\textit{('+escape(', '.join(tech))+')}'
+                        # Short labels never split across lines (e.g. "Hugging Face").
+                        right=[r'\mbox{'+resume_link(v)+'}' for v in short_links(display_project_links(e))]
+                    if e.period:right.append(escape(e.period))
+                    # TeXbook trailing-text idiom: stays on the title line when it fits,
+                    # otherwise wraps to the next line still flush right.
+                    if right:heading+=(r'{\unskip\nobreak\hfil\penalty50\hskip1em\hbox{}\nobreak\hfil '
+                        +r'\infoSeparator '.join(right)+r'\rightskip=0pt\parfillskip=0pt\finalhyphendemerits=0\par}')
                     body.append(heading+r'\par\nopagebreak')
                     details=[v for v in (e.subtitle,e.location) if v]
                     if details:body.append(escape(' · '.join(details))+r'\par\nopagebreak')
                 if e.bullets:body.append(r'\begin{resumeBullets}'+''.join(r'\item '+escape(b['text']) for b in e.bullets)+r'\end{resumeBullets}')
                 extra=[t for t in e.technologies if t.casefold() not in visible_skills]
                 if extra and section!='projects':body.append(r'\textit{Technologies: '+escape(', '.join(extra))+r'}\par')
-                links=display_project_links(e) if section=='projects' else e.links
+                links=[] if section=='projects' else short_links(e.links)
                 if links:body.append(r'\noindent '+r'\quad '.join(resume_link(v) for v in links)+r'\par')
                 body.append(r'\vspace{1pt}')
         sections.append(r'\begin{rSection}{'+LABELS[section]+'}'+'\n'.join(body)+r'\end{rSection}')
-    slots={'NAME':escape(draft.name),'SPACING':str(spacing),'CONTACT':first,'SECTIONS':'\n'.join(sections)}
+    font_cmd=r'\fontsize{%s}{%s}\selectfont' % (font,round(font*1.2,1)) if font else ''
+    slots={'NAME':escape(draft.name),'SPACING':str(spacing),'CONTACT':first,'SECTIONS':'\n'.join(sections),
+        'MARGIN':str(margin),'FONT':font_cmd}
     return re.sub(r'@@([A-Z]+)@@',lambda m:slots[m.group(1)],(TEMPLATE/'document.tex').read_text())
 
 def expected_text(draft):
@@ -92,8 +129,8 @@ def expected_text(draft):
         values.extend((e.id+'.'+k,getattr(e,k)) for k in ('subtitle','period','location','grade'))
         values.extend((e.id+'.technology',v) for v in e.technologies)
         values.extend((e.id+'.bullet',b['text']) for b in e.bullets)
-        values.extend((e.id+'.link_label',v['label']) for v in (display_project_links(e) if e.section=='projects' else e.links))
-    values.extend(('header.link_label',v['label'].split(': ',1)[-1]) for v in draft.links)
+        values.extend((e.id+'.link_label',v['label']) for v in short_links(display_project_links(e) if e.section=='projects' else e.links))
+    values.extend(('header.link_label',v['label']) for v in short_links(draft.links,header=True))
     values.extend((s,LABELS[s]) for s in draft.section_order if s=='summary' or any(e.section==s for e in draft.entries))
     return values
 
@@ -199,24 +236,46 @@ def reduce_content(draft,level):
                 removed.append({'field':b['id'],'reason':'Used a shorter complete source clause; full original retained in the ledger.'});b['text']=shortest
     return result,removed
 
-def compile_resume(draft,source,facts,job,destination,settings,check=lambda:None):
+def trim_least_relevant(draft,source):
+    """Remove the lowest-relevance project (never experience, skills or education); fully audited."""
+    projects=[e for e in draft.entries if e.section=='projects']
+    if len(projects)<2:return draft,None
+    victim=min(projects,key=lambda e:(e.relevance,-draft.entries.index(e)))
+    result=draft.model_copy(deep=True);result.entries=[e for e in result.entries if e.id!=victim.id]
+    source['protected_ids']=[i for i in source.get('protected_ids',[]) if i!=victim.id]
+    source.setdefault('trimmed_ids',[]).append(victim.id)
+    return result,{'field':victim.id,'reason':f'Least relevant project "{victim.title}" (relevance {round(victim.relevance*100)}%) omitted because you allowed trimming to fit one page.'}
+
+def compile_resume(draft,source,facts,job,destination,settings,check=lambda:None,allow_trim=False):
     destination=Path(destination);attempts=[];corrections=[];current=draft.model_copy(deep=True)
     assets={'resume.cls':TEMPLATE/'resume.cls'}
     if not assets['resume.cls'].is_file():raise RenderFailure('resume_class_missing',{'attempts':[]})
-    for index,spacing in enumerate((6,4,3),1):
+    steps=[dict(spacing=6),dict(spacing=4),dict(spacing=3,margin=0.6),dict(spacing=3,margin=0.6,font=10.5,merge_skills=True)]
+    # Opt-in only: after every layout step, drop the least relevant project, at most twice.
+    if allow_trim:steps+=[dict(steps[-1],trim=True),dict(steps[-1],trim=True)]
+    for index,step in enumerate(steps,1):
+        if step.get('trim'):
+            current,trimmed=trim_least_relevant(current,source)
+            if not trimmed:break
+            corrections.append(trimmed)
         validation=validate(current,source,facts,job)
         if not validation['valid']:raise RenderFailure('resume_content_invalid',{'attempts':attempts,'validation':validation})
-        summary,log=compile_once(populate(current,spacing),assets,destination,settings,index,check)
-        summary['section_spacing_pt']=spacing;attempts.append(summary)
+        layout={k:v for k,v in step.items() if k!='trim'}
+        summary,log=compile_once(populate(current,**layout),assets,destination,settings,index,check)
+        spacing=step['spacing'];summary['section_spacing_pt']=spacing
+        summary['layout']={'margin_in':step.get('margin',0.75),'body_font_pt':step.get('font',11),'merged_skills':step.get('merge_skills',False),'trimmed':bool(step.get('trim'))}
+        attempts.append(summary)
         if summary['exit_code']!=0 or summary['timeout'] or not summary['generated_file_exists']:
             if index<2:continue
             raise RenderFailure('latex_compile_timeout' if summary['timeout'] else 'latex_compile_failed',{'attempts':attempts,'source_retained':True})
-        quality=pdf_quality(destination/'document.pdf',current,log);summary['quality']=quality
+        quality=pdf_quality(destination/'document.pdf',current,log);quality['body_font_pt']=step.get('font',11);summary['quality']=quality
         if quality['valid']:
             return current,{'attempts':attempts,'quality':quality,'corrections':corrections,'pdf_sha256':sha256((destination/'document.pdf').read_bytes()).hexdigest(),
                 'class_sha256':sha256((TEMPLATE/'resume.cls').read_bytes()).hexdigest(),'source_retained':True}
-        if index<3:
+        overflow='page_overflow' in quality['issues']
+        # Unrelated QA failures keep the original three retries; only overflow continues the fit ladder.
+        if not overflow and index>=3:break
+        if overflow and index<3:
             # Content compression is justified by overflow, never an unrelated QA failure.
-            if 'page_overflow' in quality['issues']:
-                current,changes=reduce_content(current,index);corrections+=changes
+            current,changes=reduce_content(current,index);corrections+=changes
     raise RenderFailure('resume_insufficient_space' if 'page_overflow' in quality['issues'] else 'resume_pdf_quality_failed',{'attempts':attempts,'quality':quality,'corrections':corrections,'source_retained':True})

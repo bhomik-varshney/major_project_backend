@@ -91,7 +91,7 @@ def artifact(id:str,kind:str,user:User=Depends(current_user),db:Session=Depends(
     if kind=='compile-log':
         attempts=row.data.get('render',{}).get('attempts',[])
         if not attempts:raise AppError(404,'resume_artifact_missing','No compiler log is available.')
-        files[kind]=(f'attempt-{min(3,max(1,int(attempts[-1]["attempt"])))}.log','text/plain')
+        files[kind]=(f'attempt-{min(6,max(1,int(attempts[-1]["attempt"])))}.log','text/plain')
     if kind not in files:raise AppError(404,'resume_artifact_missing','Artifact not found.')
     name,mime=files[kind];path=Path(row.artifact_dir)/name if row.artifact_dir else None
     if not path or not path.is_file():raise AppError(404,'resume_artifact_missing','This artifact has not been produced yet.')

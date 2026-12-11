@@ -113,14 +113,45 @@ def test_sample_content_and_empty_or_duplicate_sections_rejected():
 def test_overflow_revised_with_complete_evidence_and_bounded_retries(tmp_path):
     facts=deepcopy(FACTS)
     prose=' '.join(f'Built a Python retrieval component for source module {n} and connected SQL queries to a documented validation process that checked query coverage, record consistency, ranking output, source references, missing values, error responses, representative examples and expected behaviour during a student engineering project.' for n in range(6))
-    facts['experience']=[{**FACTS['experience'][0],'organization':'Example Lab '+str(i),'description':prose} for i in range(2)]
-    facts['projects']=[{**FACTS['projects'][0],'name':'Python Search Project '+str(i),'description':prose} for i in range(3)]
+    facts['experience']=[{**FACTS['experience'][0],'organization':'Example Lab '+str(i),'description':prose} for i in range(4)]
+    facts['projects']=[{**FACTS['projects'][0],'name':'Python Search Project '+str(i),'description':prose} for i in range(8)]
     d,s=draft(facts)
     with pytest.raises(RenderFailure) as caught:compile_resume(d,s,facts,JOB,tmp_path,Settings())
     assert caught.value.code=='resume_insufficient_space'
-    assert len(caught.value.audit['attempts'])==3 and caught.value.audit['corrections']
-    assert len([e for e in d.entries if e.section=='experience'])==2
-    assert len([e for e in d.entries if e.section=='projects'])==3
+    attempts=caught.value.audit['attempts']
+    # Spacing, margins, then merged skills at 10.5pt: never below that floor.
+    assert len(attempts)==4 and caught.value.audit['corrections']
+    assert [a['layout']['margin_in'] for a in attempts]==[0.75,0.75,0.6,0.6]
+    assert min(a['layout']['body_font_pt'] for a in attempts)==10.5
+    assert len([e for e in d.entries if e.section=='experience'])==4
+    assert len([e for e in d.entries if e.section=='projects'])==8
+
+
+def test_opt_in_trim_omits_only_least_relevant_projects_with_audit(tmp_path):
+    from app.services.resume_tailoring_render import trim_least_relevant
+    d,s=draft();projects=[e for e in d.entries if e.section=='projects']
+    trimmed,correction=trim_least_relevant(d,s)
+    victim=min(projects,key=lambda e:e.relevance)
+    if len(projects)>1:
+        assert correction['field'] not in [e.id for e in trimmed.entries] and 'allowed trimming' in correction['reason']
+        assert correction['field'] in s['trimmed_ids'] and correction['field'] not in s['protected_ids']
+        assert victim.relevance<=min(e.relevance for e in trimmed.entries if e.section=='projects')
+    assert [e.id for e in trimmed.entries if e.section=='experience']==[e.id for e in d.entries if e.section=='experience']
+    one,_=trim_least_relevant(trimmed.model_copy(update={'entries':[e for e in trimmed.entries if e.section!='projects'][:]+[e for e in trimmed.entries if e.section=='projects'][:1]}),s)
+    assert len([e for e in one.entries if e.section=='projects'])<=1
+
+
+def test_header_and_project_links_use_short_labels():
+    from app.services.resume_tailoring_render import short_links,populate
+    links=[{'url':'https://github.com/student','label':'GitHub: github.com/student'},
+        {'url':'https://www.linkedin.com/in/student-a8860a281','label':'LinkedIn: linkedin.com/in/student-a8860a281'},
+        {'url':'https://portfolio-alpha-lyart-dm4dfwr4dg.vercel.app','label':'Website: portfolio-alpha-lyart-dm4dfwr4dg.vercel.app'}]
+    assert [v['label'] for v in short_links(links,header=True)]==['GitHub','LinkedIn','Portfolio']
+    assert [v['url'] for v in short_links(links,header=True)]==[v['url'] for v in links]
+    assert [v['label'] for v in short_links([{'url':'https://x.vercel.app','label':'Deployment: x'},{'url':'https://github.com/a/b','label':'Repository: b'}])]==['Demo','GitHub']
+    d,_=draft();d=d.model_copy(update={'links':links})
+    tex=populate(d)
+    assert tex.count('linkedin.com/in/student-a8860a281')==1 and 'Portfolio' in tex and '\\\\ ' not in tex.split('SECTIONS')[0]
 
 def test_compile_failure_retry_missing_engine_and_corrupt_pdf(tmp_path,monkeypatch):
     from app.services import latex_documents

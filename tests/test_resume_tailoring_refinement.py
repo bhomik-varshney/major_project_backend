@@ -89,7 +89,10 @@ def test_real_pdf_readable_urls_normal_traffic_text_right_aligned_dates_and_comp
     assert len(pdf.pages)==1 and audit['quality']['valid'] and audit['quality']['body_font_pt']==11
     assert 'traffic' in text and not re.search(r'[\ufb00-\ufb06]',text)
     assert 'Adobe Systems India' in text and '96.6%' in text
-    assert 'GitHub: github.com/student/' in text and 'linkedin.com/in/' in text
+    # Short visible labels; the clickable targets keep the full, exact URLs.
+    assert 'GitHub' in text and 'LinkedIn' in text and 'linkedin.com/in/' not in text
+    uris=[a.get_object()['/A']['/URI'] for a in pdf.pages[0].get('/Annots',[]) if '/A' in a.get_object()]
+    assert any('github.com/student/' in u for u in uris) and any('linkedin.com/in/' in u for u in uris)
     assert audit['quality']['right_aligned_dates_checked']==3
     assert audit['quality']['name_centered']
     assert abs(audit['quality']['name_center_offset_pt'])<=2

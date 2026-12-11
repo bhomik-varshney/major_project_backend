@@ -57,6 +57,8 @@ class ResumeStart(Schema):
     base_version_id:str|None=Field(default=None,max_length=36)
     regenerate_section:Literal['all','summary','experience','projects','skills','education','certifications','achievements','publications']='all'
     edits:dict=Field(default_factory=dict,max_length=4)
+    # Opt-in: if layout steps cannot fit one page, omit the least relevant project (audited).
+    allow_trim:bool=False
 
     @model_validator(mode='after')
     def valid_edits(self):
