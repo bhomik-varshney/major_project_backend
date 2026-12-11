@@ -31,12 +31,19 @@ def history(row,state):row.data={**row.data,'history':row.data.get('history',[])
 
 def event(db,row,type,**extra):applications.event(db,db.get(ApplicationRecord,row.application_id),type,tailored_resume_id=row.id,version=row.version,**extra)
 
+def draft_preview(row):
+    """An overflowing compile may be shown for diagnosis only; it can never be approved or attached."""
+    quality=row.data.get('render',{}).get('quality',{})
+    return bool(row.status=='failed' and row.error_code in {'resume_insufficient_space','resume_pdf_quality_failed'} and quality.get('preview_generated')
+        and row.artifact_dir and (Path(row.artifact_dir)/'preview.png').is_file())
+
 def public(row):
     valid=row.data.get('render',{}).get('quality',{}).get('valid',False) and row.status not in {'failed','cancelled','validation_failed'}
     return {'id':row.id,'application_id':row.application_id,'version':row.version,'revision':row.revision,'status':row.status,'stage':row.stage,
         'operation_active':bool(row.active_operation),'profile_revision':row.profile_revision,'job':{k:row.job_snapshot.get(k,'') for k in ('id','title','company','location')},
         'data':row.data,'document_id':row.document_id,'approval':row.approval,'error_code':row.error_code,'tasks':row.tasks,
         'source_available':bool(row.artifact_dir and (Path(row.artifact_dir)/'document.tex').is_file()),'pdf_available':bool(valid),'preview_available':bool(valid),
+        'draft_preview_available':draft_preview(row),
         'created_at':records.iso(row.created_at),'updated_at':records.iso(row.updated_at)}
 
 def check_current(db,row):

@@ -84,6 +84,10 @@ def action(id:str,payload:ResumeAction,request:Request,user:User=Depends(current
 def artifact(id:str,kind:str,user:User=Depends(current_user),db:Session=Depends(get_db)):
     row=service.owned(db,user.id,id)
     files={'pdf':('document.pdf','application/pdf'),'preview':('preview.png','image/png'),'source':('document.tex','text/plain'),'class':('resume.cls','text/plain')}
+    if kind=='draft-preview':
+        # Diagnostic image of an overflowing draft; never a validated or attachable artifact.
+        if not service.draft_preview(row):raise AppError(409,'resume_draft_unavailable','No overflow draft preview exists for this version.')
+        return Response((Path(row.artifact_dir)/'preview.png').read_bytes(),media_type='image/png',headers={'Content-Disposition':'inline; filename="draft-preview.png"','Cache-Control':'no-store'})
     if kind=='compile-log':
         attempts=row.data.get('render',{}).get('attempts',[])
         if not attempts:raise AppError(404,'resume_artifact_missing','No compiler log is available.')

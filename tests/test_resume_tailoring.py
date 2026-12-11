@@ -249,3 +249,18 @@ def test_cancel_before_worker_and_restart_recovery(client,application,monkeypatc
     payload['expected_application_revision']=client.get('/api/v1/applications/'+app['id']).json()['revision']
     response=client.post(ROOT+'/applications/'+app['id'],json=payload);processor.recover_interrupted()
     assert client.get(ROOT+'/'+response.json()['id']).json()['error_code']=='resume_tailoring_interrupted'
+
+
+def test_overflow_draft_preview_is_diagnostic_only(tmp_path):
+    from types import SimpleNamespace
+    from app.services.resume_tailoring import draft_preview
+    (tmp_path/'preview.png').write_bytes(b'png')
+    row=lambda **kw:SimpleNamespace(**{'status':'failed','error_code':'resume_insufficient_space','artifact_dir':str(tmp_path),
+        'data':{'render':{'quality':{'valid':False,'preview_generated':True,'page_count':2}}},**kw})
+    assert draft_preview(row())
+    assert draft_preview(row(error_code='resume_pdf_quality_failed'))
+    # Any other failure, a validated version, or a missing image never exposes a draft.
+    assert not draft_preview(row(error_code='resume_compile_failed'))
+    assert not draft_preview(row(status='needs_review'))
+    assert not draft_preview(row(artifact_dir=str(tmp_path/'missing')))
+    assert not draft_preview(row(data={'render':{'quality':{'preview_generated':False}}}))

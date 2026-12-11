@@ -150,6 +150,8 @@ class AppToolInput(Schema):
     name: Literal['application_state','review_application']
     expected_revision: int = Field(ge=1)
     fields: dict[str,FieldReview] = Field(default_factory=dict,max_length=80)
+    # Optional attachment choice from the MCP App; validated by the same review action as host edits.
+    documents: list[DocumentChoice] | None = Field(default=None,max_length=10)
 
 class TaskCompletion(Schema):
     expected_revision: int = Field(ge=1)

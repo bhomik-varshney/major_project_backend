@@ -378,3 +378,20 @@ def test_operator_process_receives_no_backend_secrets(tmp_path):
     settings=Settings(_env_file=None,application_mcp_command=[sys.executable,str(script)])
     result=call(settings,'configured','inspect_application',{'job_id':'synthetic'})
     assert result['result']['secret_present'] is False
+
+
+def test_mcp_app_lists_and_selects_attachments_through_validated_review(client,profile):
+    record=finished(client,act(client,create(client,profile),'prepare'))
+    surface=client.get(f'{BASE}/{record["id"]}/surface').json()
+    assert isinstance(surface['document_options'],list) and isinstance(surface['documents'],list)
+    # An unknown document is rejected by the same validation as host edits.
+    bad=client.post(f'{BASE}/{record["id"]}/mcp/call',json={'name':'review_application','expected_revision':record['revision'],
+        'documents':[{'document_id':'missing-document','role':'resume','approved':True}]})
+    assert bad.status_code==422
+    # Omitting documents keeps the current selection; an empty list clears it.
+    kept=client.post(f'{BASE}/{record["id"]}/mcp/call',json={'name':'review_application','expected_revision':record['revision']})
+    assert kept.status_code==200,kept.text
+    payload=json.loads(kept.json()['content'][0]['text'])
+    assert payload['documents']==surface['documents'] and 'document_options' in payload
+    cleared=client.post(f'{BASE}/{record["id"]}/mcp/call',json={'name':'review_application','expected_revision':payload['revision'],'documents':[]})
+    assert cleared.status_code==200 and json.loads(cleared.json()['content'][0]['text'])['documents']==[]

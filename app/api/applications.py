@@ -225,13 +225,35 @@ def timeline(id:str,after:int=Query(0,ge=0),user:User=Depends(current_user),db:S
 def declarative_surface(id:str,user:User=Depends(current_user),db:Session=Depends(get_db)):
     record=service.owned(db,user.id,id)
     result=surface(record);result['preview']=service.response(db,record).draft.preview.model_dump() if record.draft else None
+    return with_documents(db,record,result)
+
+
+def attachable(db,record):
+    """Documents this application may attach: confirmed resumes, uploads, and its own approved tailored resume or letter."""
+    options=[]
+    for d in service.document_options(db,record.user_id):
+        if d.get('tailored_resume_id'):
+            if d['tailored_application_id']!=record.id or d['tailored_status'] not in {'approved','attached'}:continue
+            kind,role='tailored_resume','resume'
+        elif d.get('cover_letter_id'):
+            if d['cover_application_id']!=record.id or d['cover_status'] not in {'approved','attached'}:continue
+            kind,role='cover_letter','cover_letter'
+        else:kind,role=('confirmed_resume','resume') if d['confirmed_resume'] else ('upload','supporting')
+        options.append({'id':d['id'],'filename':d['filename'],'content_type':d['content_type'],'size_bytes':d['size_bytes'],'kind':kind,'role':role})
+    return options
+
+
+def with_documents(db,record,result):
+    """Adds attachment choices so the MCP App can select documents; the review action still validates them."""
+    result['document_options']=attachable(db,record) if record.draft else []
+    result['documents']=[{'document_id':d['document_id'],'role':d['role']} for d in (record.draft or {}).get('documents',[])]
     return result
 
 @router.get('/{id}/mcp/resource')
 def resource(id:str,request:Request,user:User=Depends(current_user),db:Session=Depends(get_db)):
     record=service.owned(db,user.id,id)
     try:return call(request.app.state.settings,record.provider,'resource')
-    except MCPUnavailable:raise AppError(503,'application_app_unavailable','The MCP interface is unavailable. Your local review form remains available.') from None
+    except MCPUnavailable:raise AppError(503,'application_app_unavailable','The application portal (MCP app) is unavailable. Your reviewed values are saved; retry when it is back.') from None
 
 @router.get('/{id}/mcp/tools')
 def tools(id:str,request:Request,user:User=Depends(current_user),db:Session=Depends(get_db)):
@@ -247,12 +269,12 @@ def relay(id:str,payload:AppToolInput,request:Request,user:User=Depends(current_
     record=service.owned(db,user.id,id)
     if payload.name=='review_application':
         # No arbitrary pass-through. Approvals/prefill/submission are host buttons.
-        documents=[DocumentChoice(document_id=d['document_id'],role=d['role'],approved=True) for d in record.draft.get('documents',[])]
+        documents=payload.documents if payload.documents is not None else [DocumentChoice(document_id=d['document_id'],role=d['role'],approved=True) for d in record.draft.get('documents',[])]
         action(id,ApplicationAction(action='review',expected_revision=payload.expected_revision,fields=payload.fields,documents=documents),request,user,db)
         record=service.owned(db,user.id,id)
     result=surface(record,approved_only=record.provider!='demo')
     result['preview']=service.response(db,record).draft.preview.model_dump() if record.draft else None
-    return {'content':[{'type':'text','text':json.dumps(result)}],'isError':False}
+    return {'content':[{'type':'text','text':json.dumps(with_documents(db,record,result))}],'isError':False}
 
 @router.get('/{id}/events')
 async def events(id:str,request:Request,after:int=Query(0,ge=0),follow:bool=True,user:User=Depends(current_user),db:Session=Depends(get_db)):
